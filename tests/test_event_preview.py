@@ -1,0 +1,71 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import asyncio
+import hashlib
+import json
+
+import pytest
+from starlette.responses import JSONResponse
+
+from web import event_preview as preview
+
+
+class Routes:
+    def custom_route(self, *args, **kwargs):
+        def register(handler):
+            self.handler = handler
+            return handler
+        return register
+
+
+@pytest.mark.asyncio
+async def test_preview_consent_revision_protection_and_repeated_requests(monkeypatch):
+    body = "周日出门。\n\n---\n后来回家。"
+    record = {"content": body, "metadata": {"type": "dynamic"}}
+    shared = SimpleNamespace(
+        _require_auth=lambda req: JSONResponse({}, status_code=401),
+        _read_json_object=AsyncMock(return_value={
+            "bucket_id": "fixture", "revision": "0" * 64, "start": True,
+        }),
+        bucket_mgr=SimpleNamespace(get=AsyncMock(return_value=record)),
+        config={"embedding": {"base_url": preview.PROVIDER, "api_key": "fixture"}},
+    )
+    routes = Routes()
+    preview.register(routes, shared)
+    request = SimpleNamespace(headers={})
+    generate = AsyncMock(return_value={"state": "ready"})
+    monkeypatch.setattr(preview, "generate", generate)
+    assert (await routes.handler(request)).status_code == 401
+    shared._require_auth = lambda req: None
+    assert (await routes.handler(request)).status_code == 403
+    request.headers["x-event-preview"] = "siliconflow-glm-v1"
+    assert (await routes.handler(request)).status_code == 409
+    params = shared._read_json_object.return_value
+    params["revision"] = hashlib.sha256(body.encode()).hexdigest()
+    for field in ("protected", "pinned", "dont_surface", "deleted_at", "anchor", "resolved"):
+        record["metadata"][field] = True
+        assert (await routes.handler(request)).status_code == 404
+        del record["metadata"][field]
+    params["start"] = False
+    assert (await routes.handler(request)).status_code == 404
+    generate.assert_not_called()
+    params["start"] = True
+    assert (await routes.handler(request)).status_code == 202
+    await asyncio.sleep(0)
+    assert json.loads((await routes.handler(request)).body)["state"] == "ready"
+    generate.assert_awaited_once_with(body, "fixture")
+    record["content"] += "后来"
+    assert (await routes.handler(request)).status_code == 409
+
+
+def test_offsets_and_separators():
+    text = "  春游。湖边放风筝！\n\n---\n  第二天归还。"
+    pairs = preview.passages(text)
+    assert [piece for _, piece in pairs] == ["春游。", "湖边放风筝！", "第二天归还。"]
+    assert all(text.startswith(piece, offset) for offset, piece in pairs)
+
+
+@pytest.mark.asyncio
+async def test_no_raw_provider_errors(monkeypatch):
+    monkeypatch.setattr(preview, "extract", AsyncMock(side_effect=ValueError("sensitive")))
+    assert await preview.generate("fixture", "fake") == {"state": "failed", "error": "ValueError"}
