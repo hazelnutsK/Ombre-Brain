@@ -69,3 +69,17 @@ def test_offsets_and_separators():
 async def test_no_raw_provider_errors(monkeypatch):
     monkeypatch.setattr(preview, "extract", AsyncMock(side_effect=ValueError("sensitive")))
     assert await preview.generate("fixture", "fake") == {"state": "failed", "error": "ValueError"}
+
+
+@pytest.mark.asyncio
+async def test_stream_only_collects_visible_output_and_usage():
+    async def lines():
+        yield ": heartbeat"
+        yield 'data: {"choices":[{"delta":{"content":"first"}}]}'
+        yield 'data: {"choices":[{"delta":{"content":" second"}}]}'
+        yield 'data: {"choices":[],"usage":{"completion_tokens":20}}'
+        yield "data: [DONE]"
+
+    text, usage = await preview.read_stream(SimpleNamespace(aiter_lines=lines))
+    assert text == "first second"
+    assert usage["completion_tokens"] == 20
