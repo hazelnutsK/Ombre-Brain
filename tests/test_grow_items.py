@@ -119,3 +119,85 @@ async def test_dispatch_without_items_unchanged(grow_rt):
     # → 证明默认路径没变、digest 仍在原路径被调用
     with pytest.raises(RuntimeError):
         await dispatch(content="这是一段超过三十个字的长文本内容需要走 digest 拆分路径来验证向后兼容性没有被破坏")
+
+
+@pytest.mark.asyncio
+async def test_all_event_writes_ignore_high_similarity(grow_rt, monkeypatch):
+    from tools.hold import dispatch as hold
+
+    manager, stub = grow_rt
+    original = "星期一在花园记录了第一株向日葵。"
+    await hold(original)
+    parent, = await manager.list_all(include_archive=False)
+
+    async def near_match(*args, **kwargs):
+        return [dict(parent, score=100)]
+
+    async def digest(content):
+        return [{"content": "星期五在花园记录了第四株向日葵。", "domain": ["工作"]}]
+
+    monkeypatch.setattr(manager, "search", near_match)
+    monkeypatch.setattr(stub, "digest", digest)
+    await hold("星期二在花园记录了第二株向日葵。")
+    await dispatch("星期三在花园记录了第三株向日葵。")
+    await dispatch("一份手写的长笔记。" * 8)
+    await dispatch(items=["周末在花园记录了两株向日葵。", "周末在阳台记录了两株向日葵。"])
+    assert len(await manager.list_all(include_archive=False)) == 6
+    assert (await manager.get(parent["id"]))["content"] == original
+    await hold(original)
+    assert len(await manager.list_all(include_archive=False)) == 6
+
+
+@pytest.mark.asyncio
+async def test_explicit_continuation_only_changes_target_once(grow_rt):
+    from tools.hold import dispatch as hold
+
+    manager, _ = grow_rt
+    await hold("开始修理收音机。")
+    target, = await manager.list_all(include_archive=False)
+    await hold("修理另一台收音机。")
+    for _ in range(2):
+        await hold("换好电池了。", append_to=target["id"])
+    assert (await manager.get(target["id"]))["content"] == "开始修理收音机。\n\n---\n换好电池了。"
+    assert len(await manager.list_all(include_archive=False)) == 2
+
+
+@pytest.mark.asyncio
+async def test_unavailable_target_never_redirects_or_creates(grow_rt):
+    from tools.hold import dispatch as hold
+
+    manager, _ = grow_rt
+    await hold("不可改动的记录。")
+    target, = await manager.list_all(include_archive=False)
+    await manager.update(target["id"], resolved=True)
+    for identifier in ("missing", target["id"]):
+        with pytest.raises(ValueError, match="无法续写"):
+            await hold("后来有了变化。", append_to=identifier)
+    for options in ({"pinned": True}, {"feel": True}, {"test_data": True}):
+        assert "append_to" in await hold("不能追加。", append_to=target["id"], **options)
+    assert len(await manager.list_all(include_archive=False)) == 1
+    assert (await manager.get(target["id"]))["content"] == "不可改动的记录。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flags", [
+    {"pinned": True}, {"protected": True}, {"anchor": True}, {"archived": True},
+    {"type": "feel"}, {"type": "plan"}, {"provenance": {"kind": "test"}},
+])
+async def test_continuation_rejects_non_event_targets(grow_rt, monkeypatch, flags):
+    from tools.hold import dispatch as hold
+
+    manager, _ = grow_rt
+    await hold("新建一件普通事件。")
+    target, = await manager.list_all(include_archive=False)
+    original_get = manager.get
+
+    async def special(identifier):
+        record = await original_get(identifier)
+        return dict(record, metadata={**record["metadata"], **flags})
+
+    monkeypatch.setattr(manager, "get", special)
+    with pytest.raises(ValueError, match="无法续写"):
+        await hold("不能追加到特殊桶。", append_to=target["id"])
+    assert (await original_get(target["id"]))["content"] == target["content"]
+    assert len(await manager.list_all(include_archive=False)) == 1

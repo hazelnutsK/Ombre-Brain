@@ -5,7 +5,7 @@ tools/hold/__init__.py — hold 工具入口
 
 hold 是「我把这件事/这个感受存进我的记忆」。这个文件按入参把请求
 路由到三种分支：feel（写第一人称感受）、pinned（钉为永久核心准则）、
-core（普通存入 + 自动合并）。
+core（独立事件、同文去重或指定续写）。
 
 关键行为：
 - null-safe 兜底；先做 content / 字节上限校验，再分支
@@ -21,6 +21,7 @@ core（普通存入 + 自动合并）。
 ========================================
 """
 
+import re
 from typing import Optional
 
 from utils import parse_bool
@@ -49,6 +50,7 @@ async def dispatch(
     meaning: Optional[str] = "",
     media: Optional[list | str] = None,
     test_data: Optional[bool] = False,
+    append_to: Optional[str] = "",
 ) -> str:
     content = "" if content is None else str(content)
     if tags is None:
@@ -72,6 +74,11 @@ async def dispatch(
         meaning = ""
     meaning = str(meaning).strip()
     test_data = parse_bool(test_data, default=False)
+    append_to = str(append_to or "").strip()
+    if append_to and (test_data or pinned or feel or source_bucket):
+        return "append_to 仅用于续写普通事件，不能与 pinned、feel、source_bucket 或 test_data 同用。"
+    if append_to and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", append_to):
+        return "append_to 必须是原事件的桶 ID。"
     if test_data and (pinned or feel):
         return "测试数据不能创建为 pinned 或 feel；请使用普通测试桶。"
     try:
@@ -196,5 +203,6 @@ async def dispatch(
         meaning=meaning,
         media=media,
         test_data=test_data,
+        append_to=append_to,
     )
     return result

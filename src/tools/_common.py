@@ -671,9 +671,13 @@ async def merge_or_create(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    event_write: bool = False,
+    append_to: str = "",
 ) -> Tuple[str, bool, str]:
     """
     检查是否有相似桶可合并，有则合并，无则新建。返回 (桶ID或名称, 是否合并, embed警告信息)。
+
+    event_write 只允许整段正文相同的去重，或通过 append_to 明确续写普通事件。
 
     raw_merge=True (hold)：原文追加，不调 LLM 压缩。
     raw_merge=False (grow)：LLM 压缩老+新内容。
@@ -696,7 +700,7 @@ async def merge_or_create(
             valence=valence, arousal=arousal, name=name, raw_merge=raw_merge,
             why_remembered=why_remembered, source_tool=source_tool,
             grow_batch_id=grow_batch_id, meaning=meaning, media=media,
-            test_data=test_data,
+            test_data=test_data, event_write=event_write, append_to=append_to,
         )
 
 
@@ -715,22 +719,29 @@ async def _merge_or_create_inner(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    event_write: bool = False,
+    append_to: str = "",
 ) -> Tuple[str, bool, str]:
     """实际的 search→merge/create 逻辑，由 merge_or_create 在 Lock 保护下调用。"""
     exact_storage_match = False
-    try:
-        existing = await rt.bucket_mgr.search(content, limit=1, domain_filter=domain or None)
-    except Exception as e:
-        rt.logger.warning(f"Search for merge failed, creating new / 合并搜索失败，新建: {e}")
-        existing = []
+    existing = []
+    if append_to:
+        if not event_write or not raw_merge or source_tool != "hold" or test_data:
+            raise ValueError("只有普通 hold 事件可以指定续写目标")
+        existing = [{"id": append_to}]
+    elif not event_write:
+        try:
+            existing = await rt.bucket_mgr.search(content, limit=1, domain_filter=domain or None)
+        except Exception as e:
+            rt.logger.warning(f"Search for merge failed, creating new / 合并搜索失败，新建: {e}")
 
     # Cache invalidation and a concurrent list_all() refresh can cross: an old
     # parsed snapshot may briefly hide a bucket that is already durable on disk.
     # Before any create, let Markdown truth override search/cache results.
     exact_finder = getattr(rt.bucket_mgr, "find_exact_content", None)
-    if callable(exact_finder):
+    if not append_to and callable(exact_finder):
         try:
-            exact = exact_finder(content, domain_filter=domain or None)
+            exact = exact_finder(content, domain_filter=None if event_write else domain or None)
         except Exception as exc:
             rt.logger.warning(f"Exact-content storage check failed: {exc}")
         else:
@@ -744,7 +755,7 @@ async def _merge_or_create_inner(
     if (
         not test_data
         and existing
-        and existing[0].get("score", 0) > merge_threshold
+        and (append_to or exact_storage_match or existing[0].get("score", 0) > merge_threshold)
     ):
         candidate_id = str(existing[0].get("id") or "").strip()
         merge_key = hashlib.sha256(
@@ -768,11 +779,24 @@ async def _merge_or_create_inner(
                         break
                     snapshot_content = str(bucket.get("content") or "")
                     snapshot_metadata = deepcopy(metadata)
+                    if event_write:
+                        provenance = metadata.get("provenance")
+                        if (metadata.get("type", "dynamic") != "dynamic"
+                                or (isinstance(provenance, dict) and provenance.get("kind") == "test")
+                                or any(parse_bool(metadata.get(flag), default=False)
+                                       for flag in ("test_data", "anchor", "dont_surface", "archived", "resolved"))):
+                            break
+                        if not append_to and snapshot_content.strip() != content.strip():
+                            break
 
                     if raw_merge or exact_storage_match:
                         old_text = snapshot_content.rstrip()
                         new_text = content.strip()
-                        if new_text and new_text not in old_text:
+                        if event_write:
+                            duplicate = new_text == old_text or new_text in old_text.split("\n\n---\n")
+                        else:
+                            duplicate = new_text in old_text
+                        if new_text and not duplicate:
                             merged = (
                                 f"{old_text}\n\n---\n{new_text}"
                                 if old_text
@@ -893,12 +917,16 @@ async def _merge_or_create_inner(
                     return candidate_id, True, ""
                 else:
                     rt.logger.warning(
-                        "Merge target changed repeatedly; creating a new bucket "
-                        "instead of overwriting concurrent edits: %s",
+                            "Merge target changed repeatedly; skipping merge: %s",
                         candidate_id,
                     )
         except Exception as e:
+            if append_to:
+                raise RuntimeError("指定事件续写失败，请核对原桶后再试") from e
             rt.logger.warning(f"Merge failed, creating new / 合并失败，新建: {e}")
+
+    if append_to:
+        raise ValueError("无法续写指定事件，请检查目标是否存在、可编辑且未关闭")
 
     async def create_bucket(final_importance: int) -> str:
         return await rt.bucket_mgr.create(

@@ -49,6 +49,7 @@ async def grow_shortpath(content: str) -> str:
         name=analysis.get("suggested_name", ""),
         raw_merge=True,
         source_tool="grow",
+        event_write=True,
         grow_batch_id=batch_id,
     )
     action = "合并" if is_merged else "新建"

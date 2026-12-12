@@ -8,7 +8,7 @@ tools/grow/core.py — grow 长内容主路径（digest + merge）
 
 关键行为：
 - digest 失败（API key 不可用）时直接 RuntimeError，不创建任何桶
-- 逐条调 merge_or_create（grow 路径用 LLM merge，会压缩老+新）
+- 逐条独立写入，同文去重，不按话题相似度自动合并
 - iter 2.0：每次 grow 调用生成一个 ``grow_batch_id``，同批次新建桶共享，
   source_tool 一律为 ``grow``；合并到的老桶不改 source_tool
 - 单条失败不影响其他；按字节上限校验单条尺寸
@@ -78,6 +78,7 @@ async def grow_core(content: str) -> str:
                 arousal=item.get("arousal") or 0.3,
                 name=item.get("name", ""),
                 source_tool="grow",
+                event_write=True,
                 grow_batch_id=batch_id,
             )
             if embed_warn and embed_warn not in embed_warnings:
@@ -167,6 +168,7 @@ async def grow_items(items: list) -> str:
                 arousal=meta.get("arousal", 0.3),
                 name=meta.get("suggested_name", ""),
                 source_tool="grow",
+                event_write=True,
                 grow_batch_id=batch_id,
                 raw_merge=True,  # 逐字追加，合并不压缩
             )

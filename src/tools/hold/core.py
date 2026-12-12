@@ -1,12 +1,10 @@
 """
 ========================================
-tools/hold/core.py — hold 普通存入分支（含自动合并）
+tools/hold/core.py — hold 普通存入分支（同文去重或指定续写）
 ========================================
 
 非 feel、非 pinned 时走这里：优先调 LLM 自动打标，失败则用本地中性元数据，
-再用检索找近似桶，
-超过 merge_threshold 则合并（hold 用 raw_merge=True 拼接原文，不压缩），
-否则新建。
+独立保存一件事件，正文相同可去重。明确提供 append_to 时才向原桶追加正文。
 
 关键行为：
 - analyze() 失败（API key/限流/网络不可用）时仍逐字保存正文，只降级元数据
@@ -41,6 +39,7 @@ async def store_core(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    append_to: str = "",
 ) -> str:
     metadata_fallback = False
     try:
@@ -82,6 +81,8 @@ async def store_core(
         raw_merge=True,
         why_remembered=why_remembered,
         source_tool="hold",
+        event_write=True,
+        append_to=append_to,
         meaning=meaning,
         media=media,
         test_data=test_data,
