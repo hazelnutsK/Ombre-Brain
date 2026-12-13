@@ -95,12 +95,42 @@ async def generate(text, key):
         return {"state": "failed", "error": type(error).__name__}
 
 
+def eligible(bucket):
+    meta = (bucket or {}).get("metadata") or {}
+    provenance = meta.get("provenance") or {}
+    return bool(bucket and meta.get("type") == "dynamic" and _recall_visible(bucket)
+                and not any(_truthy(meta.get(flag)) for flag in
+                            ("anchor", "pinned", "protected", "dont_surface", "archived", "tombstone", "resolved"))
+                and not meta.get("deleted_at")
+                and not (isinstance(provenance, dict) and provenance.get("kind") == "test"))
+
+
+def versions(buckets):
+    items = []
+    for bucket in buckets:
+        if not eligible(bucket):
+            continue
+        text = strip_wikilinks(bucket.get("content") or "").strip()
+        if text:
+            items.append({"id": bucket["id"], "revision": hashlib.sha256(text.encode()).hexdigest(),
+                          "length": len(text)})
+    return {"version": 1, "items": items}
+
+
 def register(mcp, shared):
     jobs = {}
     launches = deque()
 
     def reply(state, code=200):
         return JSONResponse(state, status_code=code, headers={"Cache-Control": "no-store"})
+
+    @mcp.custom_route("/api/recall/event-versions", methods=["GET"])
+    async def event_versions(request):
+        error = shared._require_auth(request)
+        if error:
+            return error
+        buckets = await shared.bucket_mgr.list_all(include_archive=False)
+        return reply(await asyncio.to_thread(versions, buckets))
 
     @mcp.custom_route("/api/recall/event-preview", methods=["POST"])
     async def preview(request):
@@ -118,11 +148,7 @@ def register(mcp, shared):
         except (KeyError, ValueError, TypeError):
             return reply({"error": "invalid source"}, 400)
         bucket = await shared.bucket_mgr.get(identifier)
-        meta = (bucket or {}).get("metadata") or {}
-        if (not bucket or meta.get("type") != "dynamic" or not _recall_visible(bucket)
-                or any(_truthy(meta.get(flag)) for flag in
-                       ("anchor", "pinned", "protected", "dont_surface", "archived", "tombstone", "resolved"))
-                or meta.get("deleted_at")):
+        if not eligible(bucket):
             return reply({"error": "source unavailable"}, 404)
         text = strip_wikilinks(bucket.get("content") or "").strip()
         if not text or len(text) > 5000:

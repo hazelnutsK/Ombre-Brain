@@ -65,6 +65,23 @@ def test_offsets_and_separators():
     assert all(text.startswith(piece, offset) for offset, piece in pairs)
 
 
+def test_versions_use_complete_display_text_and_skip_private_buckets():
+    body = "日记" * 140
+    def bucket(identifier, text, **flags):
+        return {"id": identifier, "content": text, "metadata": {"type": "dynamic", **flags}}
+
+    items = preview.versions([
+        bucket("first", body + "甲"), bucket("second", body + "乙"),
+        bucket("protected", body, protected=True), bucket("private", body, dont_surface=True),
+        bucket("feel", body, type="feel"), bucket("archived", body, archived=True),
+        bucket("test", body, provenance={"kind": "test"}), bucket("gone", body, deleted_at="prior"),
+    ])["items"]
+    assert [item["id"] for item in items] == ["first", "second"]
+    assert items[0]["revision"] != items[1]["revision"]
+    assert set(items[0]) == {"id", "revision", "length"}
+    assert items[0]["length"] == len(body) + 1
+
+
 @pytest.mark.asyncio
 async def test_no_raw_provider_errors(monkeypatch):
     monkeypatch.setattr(preview, "extract", AsyncMock(side_effect=ValueError("sensitive")))
