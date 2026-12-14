@@ -165,6 +165,17 @@ async def test_recall_returns_structured_cards_without_touching(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_hidden_memories_stay_out_of_hits_and_random_drift(monkeypatch):
+    handler, manager = _recall(monkeypatch, [
+        _bucket("hidden", "not for chat", importance=1, dont_surface=True),
+        _bucket("visible", "visible", importance=7),
+    ])
+    result = _payload(await handler(_Request({"query": "hidden", "drift": True})))
+    assert [item["id"] for item in result["cards"]] == ["visible"]
+    assert manager.touched == []
+
+
+@pytest.mark.asyncio
 async def test_recall_reports_scores_for_gate_tuning(monkeypatch):
     """光看「浮了几条」判断不了浮得准不准，调用方要靠 score 分布调阈值。"""
     buckets = [_bucket("cat", "她养的猫叫十九"), _bucket("far", "无关的旧事")]

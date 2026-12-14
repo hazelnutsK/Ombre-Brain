@@ -126,18 +126,12 @@ async def surface_default(max_results: int, max_tokens: int, tag_filter: list) -
     def _sort_key(b: dict):
         """F-05: 二级排序 key，消除同分时浮现随机抖动。
         主键：decay_score（降序）
-        次键：last_active 时间戳（越新越高）
+        仅在旧衰减模式下使用 last_active 时间戳。手动模式以桶 ID 稳定打破同分。
         三键：arousal × valence（情感强度，越高越先浮现）
         四键：importance
         """
         meta = b["metadata"]
         score = rt.decay_engine.calculate_score(meta)
-        try:
-            last_ts = parse_iso_datetime(
-                meta.get("last_active") or meta.get("created", "")
-            ).timestamp()
-        except (ValueError, TypeError):
-            last_ts = 0.0
         # `or` 会把合法的 0.0（比如效价/唤醒度恰好为极端值的记忆）当成缺失值
         # 吞掉，静默换成默认值——用 .get(key, default) 才能保留 0.0 本身。
         try:
@@ -145,6 +139,14 @@ async def surface_default(max_results: int, max_tokens: int, tag_filter: list) -
         except (TypeError, ValueError):
             av = 0.3 * 0.5
         imp = int(meta.get("importance") or 5)
+        if getattr(rt.decay_engine, "manual_retention", False):
+            return (score, av, imp, str(b.get("id", "")))
+        try:
+            last_ts = parse_iso_datetime(
+                meta.get("last_active") or meta.get("created", "")
+            ).timestamp()
+        except (ValueError, TypeError):
+            last_ts = 0.0
         return (score, last_ts, av, imp)
 
     scored = sorted(unresolved, key=_sort_key, reverse=True)

@@ -251,15 +251,12 @@ def _clamp_int(value, default: int, minimum: int, maximum: int) -> int:
 def _recall_visible(bucket: dict) -> bool:
     """Recall 的可见性边界与 breath_search 完全一致——不能因为换了个入口就多露东西。
 
-    feel/plan/letter 有各自的专用通道，不从这里出；dont_surface 只限制无参浮现，
-    检索仍可命中（与 tools/breath/search.py 同规则）。
+    管理界面的显式检索不代表用户允许把隐藏记忆发送给聊天模型。
     """
     try:
-        if not _RECALL_POLICY.evaluate_bucket(bucket, mode="search").allowed:
-            return False
+        return _RECALL_POLICY.can_recall(bucket)
     except Exception:
         return False
-    return (bucket.get("metadata") or {}).get("type") not in ("feel", "plan", "letter")
 
 
 def _sanitize_trace_id(raw) -> str:
@@ -398,8 +395,9 @@ def register(mcp) -> None:
                 all_buckets = await sh.bucket_mgr.list_all(include_archive=False)
                 pinned = [
                     bucket for bucket in all_buckets
-                    if bucket["metadata"].get("pinned")
-                    or bucket["metadata"].get("protected")
+                    if _recall_visible(bucket) and (
+                        bucket["metadata"].get("pinned") or bucket["metadata"].get("protected")
+                    )
                 ]
                 pinned.sort(
                     key=lambda bucket: (
@@ -410,7 +408,7 @@ def register(mcp) -> None:
                 )
                 unresolved = [
                     bucket for bucket in all_buckets
-                    if not bucket["metadata"].get("resolved", False)
+                    if _recall_visible(bucket) and not bucket["metadata"].get("resolved", False)
                     and bucket["metadata"].get("type")
                     not in ("permanent", "feel", "plan", "letter", "self", "i")
                     and not bucket["metadata"].get("pinned")

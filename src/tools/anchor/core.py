@@ -83,6 +83,9 @@ async def pulse(include_archive: Optional[bool] = False) -> str:
         f"衰减引擎: {'运行中' if rt.decay_engine.is_running else '已停止'}\n"
     )
 
+    if getattr(rt.decay_engine, "manual_retention", False):
+        status += "保留策略：不按时间降分、自动结案或归档。后台仅维护向量。主动放下用 trace(dont_surface=1, delete_reason=简短理由)。\n"
+
     # --- 索引/存储一致性检查（iter 2.1+）---
     # 桶文件落在磁盘但 embedding 缺失 → breath 走向量检索时会丢这些桶；
     # 反之孤儿 embedding 不影响检索，但占空间。两边一旦对不上就在 pulse 里告警，
@@ -139,6 +142,8 @@ async def pulse(include_archive: Optional[bool] = False) -> str:
     for b in buckets:
         meta = b.get("metadata", {})
         btype = meta.get("type")
+        if meta.get("dont_surface") or meta.get("deleted_at") or meta.get("tombstone"):
+            continue
         if meta.get("pinned") or meta.get("protected"):
             icon = "📌"
         elif btype == "permanent":

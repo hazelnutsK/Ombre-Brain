@@ -43,6 +43,8 @@ async def surface_catalog(domain_filter: list[str] | None = None) -> str:
     grouped: dict[str, list[tuple[int, str]]] = {key: [] for key, _ in _SECTIONS}
     for b in buckets:
         meta = b.get("metadata", {})
+        if meta.get("dont_surface") or meta.get("deleted_at") or meta.get("tombstone"):
+            continue
         domains = [d for d in (meta.get("domain") or []) if d]
         if domain_filter and not any(d in domain_filter for d in domains):
             continue

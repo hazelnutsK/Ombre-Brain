@@ -409,7 +409,8 @@ class BucketManager:
         scoring = config.get("scoring_weights", {})
         self.w_topic = scoring.get("topic_relevance", 4.0)
         self.w_emotion = scoring.get("emotion_resonance", 2.0)
-        self.w_time = scoring.get("time_proximity", 1.5)
+        self.manual_retention = config.get("memory_retention", "decay") != "decay"
+        self.w_time = 0.0 if self.manual_retention else scoring.get("time_proximity", 1.5)
         self.w_importance = scoring.get("importance", 1.0)
         self.content_weight = scoring.get("content_weight", 1.0)  # body×1, per spec
         # iter 2.1: touch + semantic 两个新维度
@@ -1921,6 +1922,21 @@ class BucketManager:
                 if k == "weight" and kwargs[k] is not None:
                     post[k] = _clamp01(kwargs[k], _DEFAULT_VALENCE)
                 elif k == "dont_surface":
+                    hidden = parse_bool(post.get(k), default=False)
+                    via_trace = kwargs.get("_trace_visibility") is True
+                    if self.manual_retention and hidden != kwargs[k]:
+                        # Recheck under the bucket lock. Only the dashboard can
+                        # restore an opt-out, even after a concurrent edit.
+                        reason = str(kwargs.get("_retention_reason") or "").strip()
+                        if via_trace and (hidden or not 1 <= len(reason) <= 500):
+                            return False
+                        if kwargs[k]:
+                            post["recall_exclusion"] = {
+                                "at": now_iso(), "via": "trace" if via_trace else "explicit",
+                                "reason": reason if via_trace else "explicit opt-out",
+                            }
+                        else:
+                            post.metadata.pop("recall_exclusion", None)
                     post[k] = kwargs[k]
                 elif k == "first_of_kind":
                     post[k] = kwargs[k]
@@ -2468,7 +2484,7 @@ class BucketManager:
                 )
 
                 # Dim 3: time proximity (exponential decay, 0~1)
-                time_score = self._calc_time_score(meta)
+                time_score = 0.0 if self.manual_retention else self._calc_time_score(meta)
 
                 # Dim 4: importance (direct normalization)
                 importance_score = max(1, min(10, int(meta.get("importance") or 5))) / 10.0
@@ -2868,6 +2884,10 @@ class BucketManager:
             # Commit the archived metadata at the destination before removing
             # the untouched source.  A failed move must not leave an
             # ``type=archived`` file stranded in an active directory.
+            if post.get("type") != "archived":
+                post["archive_origin"] = "explicit" if self.manual_retention else "unspecified"
+                post["archived_from"] = post.get("type") or "dynamic"
+                post["archived_at"] = now_iso()
             post["type"] = "archived"
             self._commit_bucket_update(
                 file_path,

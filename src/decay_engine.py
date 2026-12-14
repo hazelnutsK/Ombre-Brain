@@ -1,10 +1,10 @@
 """
 ========================================
-decay_engine.py — 记忆衰减引擎，模拟人类遗忘曲线
+decay_engine.py — 记忆排序与定期维护
 ========================================
 
-这个文件负责给每个桶算「现在还有多重」的权重分，然后把分数掉到阈值以下
-的桶搬到 archive。后台一个 asyncio 任务每隔 N 小时跑一次。
+应用默认使用 manual。普通记忆的年龄不参与计分，定期维护只修复缺失向量。
+以下时间曲线及自动归档仅在兼容模式 decay 下使用。
 
 关键行为：
 - 打分公式（改进版艾宾浩斯 + 情感坐标）：
@@ -132,6 +132,9 @@ class DecayEngine:
     def __init__(self, config: dict, bucket_mgr):
         # --- Load decay parameters / 加载衰减参数 ---
         decay_cfg = config.get("decay", {})
+        # load_config sets the application default. Keep compatibility with
+        # older callers that construct the engine with a bare config.
+        self.manual_retention = config.get("memory_retention", "decay") != "decay"
         self.decay_lambda = decay_cfg.get("lambda", _DEFAULT_LAMBDA)
         self.threshold = decay_cfg.get("threshold", _DEFAULT_THRESHOLD)
         self.check_interval = decay_cfg.get("check_interval_hours", _DEFAULT_CHECK_INTERVAL_HRS)
@@ -215,9 +218,6 @@ class DecayEngine:
             importance = _DEFAULT_IMPORTANCE
         activation_count = max(1.0, float(metadata.get("activation_count") or 1))
 
-        # --- Days since last activation ---
-        days_since = _days_since_active(metadata, fallback_days=_DEFAULT_DAYS_FALLBACK)
-
         # --- Emotion weight ---
         try:
             arousal = max(0.0, min(1.0, float(metadata.get("arousal", _DEFAULT_AROUSAL))))
@@ -225,32 +225,16 @@ class DecayEngine:
             arousal = _DEFAULT_AROUSAL
         emotion_weight = self.emotion_base + arousal * self.arousal_boost
 
-        # --- Time weight ---
-        time_weight = self._calc_time_weight(days_since)
-
-        # --- Short-term vs Long-term weight separation ---
-        # 短期（≤3天）：time_weight 占 70%，emotion 占 30%
-        # 长期（>3天）：emotion 占 70%，time_weight 占 30%
-        if days_since <= _SHORT_TERM_DAYS:
-            # Short-term: time dominates, emotion amplifies
-            combined_weight = (
-                time_weight * _SHORT_TERM_TIME_RATIO
-                + emotion_weight * (1.0 - _SHORT_TERM_TIME_RATIO)
-            )
+        base_score = importance * (activation_count ** _ACTIVATION_EXPONENT)
+        if self.manual_retention:
+            base_score *= emotion_weight
         else:
-            # Long-term: emotion dominates, time provides baseline
-            combined_weight = (
-                emotion_weight * _LONG_TERM_EMOTION_RATIO
-                + time_weight * (1.0 - _LONG_TERM_EMOTION_RATIO)
-            )
-
-        # --- Base score ---
-        base_score = (
-            importance
-            * (activation_count ** _ACTIVATION_EXPONENT)
-            * math.exp(-self.decay_lambda * days_since)
-            * combined_weight
-        )
+            days = _days_since_active(metadata, fallback_days=_DEFAULT_DAYS_FALLBACK)
+            time_weight = self._calc_time_weight(days)
+            time_ratio = (_SHORT_TERM_TIME_RATIO if days <= _SHORT_TERM_DAYS
+                          else 1.0 - _LONG_TERM_EMOTION_RATIO)
+            combined_weight = time_weight * time_ratio + emotion_weight * (1.0 - time_ratio)
+            base_score *= math.exp(-self.decay_lambda * days) * combined_weight
 
         # --- Weight pool modifiers ---
         # resolved + digested (has feel) → 加速淡化
@@ -290,6 +274,13 @@ class DecayEngine:
         except Exception as e:
             logger.error(f"Failed to list buckets for decay / 衰减周期列桶失败: {e}")
             return {"checked": 0, "archived": 0, "lowest_score": 0, "error": str(e)}
+
+        if self.manual_retention:
+            # Keep the maintenance job for vector repair. No lifecycle writes,
+            # including the old low-importance automatic resolution path.
+            repaired = await self._self_heal_embeddings(buckets)
+            return {"checked": 0, "archived": 0, "auto_resolved": 0,
+                    "demoted_orphans": 0, "backfilled_embeddings": repaired, "lowest_score": 0}
 
         checked = 0
         archived = 0

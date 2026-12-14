@@ -1180,6 +1180,8 @@ def register(mcp) -> None:
             stats = await sh.bucket_mgr.get_stats()
             return JSONResponse({
                 "decay_engine": "running" if sh.decay_engine.is_running else "stopped",
+                "memory_retention": "manual" if getattr(sh.decay_engine, "manual_retention", False) else "decay",
+                "time_weight": getattr(sh.bucket_mgr, "w_time", None),
                 "embedding_enabled": sh.embedding_engine.enabled,
                 "buckets": {
                     "permanent": stats.get("permanent_count", 0),

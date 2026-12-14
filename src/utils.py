@@ -426,6 +426,9 @@ def load_config(config_path: Optional[str] = None) -> dict:
             "temperature": 0.1,
             "timeout_seconds": 60,
         },
+        # Explicit lifecycle decisions by default, including existing vaults
+        # whose YAML only specifies the legacy decay parameters.
+        "memory_retention": "manual",
         "decay": {
             "lambda": 0.05,
             "threshold": 0.3,

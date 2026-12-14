@@ -276,6 +276,12 @@ async def trace_core(
     current_dont_surface = parse_bool(
         meta.get("dont_surface"), default=False
     )
+    manual = getattr(rt.bucket_mgr, "manual_retention", False)
+    if manual and dont_surface in (0, 1):
+        if current_dont_surface and dont_surface == 0:
+            return "已隐藏的记忆请由用户在管理页恢复，本次未修改。"
+        if dont_surface == 1 and not current_dont_surface and not 1 <= len(delete_reason) <= 500:
+            return "主动放下记忆请用 dont_surface=1 并在 delete_reason 写明简短理由（1–500 字）。本次未修改。"
     final_dont_surface = (
         bool(dont_surface)
         if dont_surface in (0, 1)
@@ -389,6 +395,10 @@ async def trace_core(
             updates["weight"] = float(weight)
         if dont_surface in (0, 1):
             updates["dont_surface"] = bool(dont_surface)
+            if manual:
+                updates["_trace_visibility"] = True
+                if dont_surface == 1:
+                    updates["_retention_reason"] = delete_reason
         if (
             reserves_high_importance
             and final_importance != requested_importance
@@ -490,7 +500,7 @@ async def trace_core(
 
     _display_updates = {
         k: v for k, v in updates.items()
-        if k not in ("content", "meaning_append", "meaning", "media_append", "media")
+        if not k.startswith("_") and k not in ("content", "meaning_append", "meaning", "media_append", "media")
     }
     changed = ", ".join(f"{k}={v}" for k, v in _display_updates.items())
     if patch_args_supplied:

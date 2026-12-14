@@ -159,7 +159,7 @@ async def test_search_breath_returns_raw_content_without_dehydration(
 
 
 @pytest.mark.asyncio
-async def test_search_breath_filters_terminal_states_but_keeps_dont_surface(decay_eng, monkeypatch):
+async def test_search_breath_filters_terminal_states_and_respects_dont_surface(decay_eng, monkeypatch):
     bucket_mgr = SearchPolicyBucketManager()
     install_search_runtime(bucket_mgr, decay_eng, EchoDehydrator())
 
@@ -179,11 +179,11 @@ async def test_search_breath_filters_terminal_states_but_keeps_dont_surface(deca
     await asyncio.sleep(0)
 
     assert "Visible query memory" in result
-    assert "Hidden query memory" in result
+    assert "Hidden query memory" not in result
     assert "Deleted query memory" not in result
     assert "Tombstone query memory" not in result
     assert "Archived query memory" not in result
-    assert bucket_mgr.touched == ["visible", "hidden"]
+    assert bucket_mgr.touched == ["visible"]
 
 
 @pytest.mark.asyncio

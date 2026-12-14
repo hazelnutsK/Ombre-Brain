@@ -18,7 +18,7 @@ tools/breath/search.py — 有 query 的检索模式
 不做什么（边界）：
 - 不返回 feel/plan/letter（专用通道有自己的入口）
 - pinned/protected/permanent 仍可被检索（也是记忆，只是同时在浮现模式置顶）
-- dont_surface=True 在检索中保留——主动遗忘只限制无参浮现
+- 主动遗忘的记忆不进入模型侧检索或随机浮现，管理界面仍可恢复
 
 对外暴露：surface_search(query, max_results, max_tokens, domain, valence,
                           arousal, tag_filter) → str
@@ -48,7 +48,7 @@ def _bucket_has_tags(meta: dict, tag_filter: list) -> bool:
 
 
 def _can_surface_search(bucket: dict) -> bool:
-    return _SURFACE_POLICY.evaluate_bucket(bucket, mode="search").allowed
+    return _SURFACE_POLICY.can_recall(bucket)
 
 
 async def _semantic_scores(query: str, top_k: int) -> tuple[dict[str, float], str]:
@@ -185,7 +185,7 @@ async def surface_search(
             low_weight = [
                 b for b in all_buckets
                 if b["id"] not in matched_ids
-                and b["metadata"].get("type") not in ("feel", "plan", "letter")
+                and _can_surface_search(b)
                 and rt.decay_engine.calculate_score(b["metadata"]) < 2.0
             ]
             if low_weight:

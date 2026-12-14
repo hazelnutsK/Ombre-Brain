@@ -86,6 +86,19 @@ class SurfacePolicyVM:
             reasons=tuple(reasons),
         )
 
+    def can_recall(self, bucket: Mapping[str, Any] | None) -> bool:
+        """Chat retrieval excludes opt-outs even on exact-ID and keyword hits.
+
+        The owner can still search for and restore them in the dashboard.
+        """
+        if not self.evaluate_bucket(bucket, SurfaceMode.SEARCH).allowed:
+            return False
+        meta = bucket.get("metadata") or {}
+        return (isinstance(meta, Mapping)
+                and _metadata_type(meta) not in self.private_types
+                and not _truthy(meta.get("dont_surface"))
+                and not _truthy(meta.get("archived")))
+
     def filter_buckets(
         self,
         buckets: Iterable[Mapping[str, Any]],
