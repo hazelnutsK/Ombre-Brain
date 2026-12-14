@@ -28,6 +28,7 @@ tools/breath/search.py — 有 query 的检索模式
 import asyncio
 import random
 
+import archive_recall
 from ombrebrain.policy.surfacing import SurfacePolicyVM
 from .. import _runtime as rt
 from ._verbatim import render_stored_bucket
@@ -130,8 +131,8 @@ async def surface_search(
     )
 
     try:
-        matches = await rt.bucket_mgr.search(
-            query,
+        matches = await archive_recall.search(
+            rt.bucket_mgr, query,
             limit=max(max_results, 20),
             domain_filter=domain_filter,
             query_valence=q_valence,
@@ -170,7 +171,8 @@ async def surface_search(
             break
         results.append(rendered)
         token_used += entry_tokens
-        touched_ids.append(bucket_id)
+        if not bucket.get("recalled_archive"):
+            touched_ids.append(bucket_id)
 
     # 性能 P2：把 touch 移出响应路径 —— 浮现完的桶在后台一次性更新激活，
     # ripple=False 跳过读全库的时间涟漪。响应不再等这些写盘/涟漪。

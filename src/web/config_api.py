@@ -98,8 +98,10 @@ def _mask_mcp_token(token: str) -> str | None:
 
 
 def register(mcp) -> None:
+    import archive_recall
     from . import event_preview
     event_preview.register(mcp, sh)
+    archive_recall.register(mcp, sh)
 
     # MCP auth is bound into middleware and OAuth route visibility at process
     # startup. Keep the effective value separate from the desired persisted

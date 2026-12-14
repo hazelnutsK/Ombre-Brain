@@ -186,9 +186,14 @@ def register(mcp) -> None:
         except Exception as e:
             logger.warning(f"triggered_feels lookup failed / 反向链查询失败: {e}")
         raw_content = bucket.get("content", "")
+        recalled = False
+        if meta.get("type") == "archived" and hasattr(sh.bucket_mgr, "archive_recall"):
+            from archive_recall import exclude, signature
+            recalled = not exclude(bucket) and signature(bucket) in sh.bucket_mgr.archive_recall.selected()
         return JSONResponse({
             "id": bucket["id"],
             "metadata": meta,
+            "archive_recall": recalled,
             # Editing must round-trip the exact stored Markdown.  Keep the
             # bracket-free presentation text separate so a metadata-only edit
             # can never write a stripped [[wikilink]] body back to disk.

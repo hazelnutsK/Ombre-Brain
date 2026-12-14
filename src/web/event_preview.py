@@ -98,7 +98,7 @@ async def generate(text, key):
 def eligible(bucket):
     meta = (bucket or {}).get("metadata") or {}
     provenance = meta.get("provenance") or {}
-    return bool(bucket and meta.get("type") == "dynamic" and _recall_visible(bucket)
+    return bool(bucket and not bucket.get("recalled_archive") and meta.get("type") == "dynamic" and _recall_visible(bucket)
                 and not any(_truthy(meta.get(flag)) for flag in
                             ("anchor", "pinned", "protected", "dont_surface", "archived", "tombstone", "resolved"))
                 and not meta.get("deleted_at")

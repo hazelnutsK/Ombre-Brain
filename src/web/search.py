@@ -90,8 +90,9 @@ def register(mcp) -> None:
             vector_scores, semantic_notice = await _semantic_scores_for_dashboard(
                 query, top_k=50
             )
-            matches = await sh.bucket_mgr.search(
-                query, limit=10, vector_scores=vector_scores
+            from archive_recall import search
+            matches = await search(
+                sh.bucket_mgr, query, limit=10, vector_scores=vector_scores
             )
             result = []
             for b in matches:

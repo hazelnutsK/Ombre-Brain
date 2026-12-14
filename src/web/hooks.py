@@ -392,7 +392,9 @@ def register(mcp) -> None:
 
         try:
             async with _timeout_after(timeout_seconds):
-                all_buckets = await sh.bucket_mgr.list_all(include_archive=False)
+                from archive_recall import with_archive
+                active = await sh.bucket_mgr.list_all(include_archive=False)
+                all_buckets = await with_archive(sh.bucket_mgr, active)
                 pinned = [
                     bucket for bucket in all_buckets
                     if _recall_visible(bucket) and (
@@ -669,8 +671,9 @@ def register(mcp) -> None:
                 vector_scores, degraded = await _recall_semantic_scores(query)
                 timings["semantic_ms"] = int((time.monotonic() - _t_stage) * 1000)
                 try:
-                    matches = await sh.bucket_mgr.search(
-                        query,
+                    from archive_recall import search
+                    matches = await search(
+                        sh.bucket_mgr, query,
                         limit=max(max_results, 20),
                         vector_scores=vector_scores,
                         timings=timings,

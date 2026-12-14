@@ -229,6 +229,7 @@ from utils import (
     parse_iso_datetime,
 )
 from ombrebrain.storage.media_store import MediaStore
+from archive_recall import ArchiveRecall, signature, with_archive
 from ombrebrain.retrieval.bucket_scoring import (
     calc_topic_score,
     calc_emotion_score,
@@ -399,6 +400,7 @@ class BucketManager:
         self.permanent_dir = os.path.join(self.base_dir, "permanent")
         self.dynamic_dir = os.path.join(self.base_dir, "dynamic")
         self.archive_dir = os.path.join(self.base_dir, "archive")
+        self.archive_recall = ArchiveRecall(self)
         self.feel_dir = os.path.join(self.base_dir, "feel")
         self.plan_dir = os.path.join(self.base_dir, "plans")
         self.letter_dir = os.path.join(self.base_dir, "letters")
@@ -1773,6 +1775,28 @@ class BucketManager:
         was_pinned = parse_bool(post.get("pinned", False), default=False)
         is_protected = parse_bool(post.get("protected", False), default=False)
         current_type = str(post.get("type") or "dynamic").strip().lower()
+        # An admitted archive remains immutable except for an explicit
+        # visibility toggle. It can never migrate to the active directory.
+        if (current_type == "archived" and "dont_surface" in kwargs
+                and set(kwargs) <= {"dont_surface", "_trace_visibility", "_retention_reason"}
+                and not post.get("deleted_at") and not post.get("tombstone")
+                and signature({"id": bucket_id, "content": post.content}) in self.archive_recall.selected()):
+            hidden = kwargs["dont_surface"]
+            trace = kwargs.get("_trace_visibility") is True
+            reason = str(kwargs.get("_retention_reason") or "").strip()
+            if trace and (not hidden or not 1 <= len(reason) <= 500):
+                return False
+            if hidden == parse_bool(post.get("dont_surface"), default=False):
+                return True
+            post["dont_surface"] = hidden
+            if hidden:
+                post["recall_exclusion"] = {"at": now_iso(), "via": "trace" if trace else "explicit",
+                                             "reason": reason if trace else "explicit opt-out"}
+            else:
+                post.metadata.pop("recall_exclusion", None)
+            _atomic_write_text(file_path, frontmatter.dumps(post))
+            self._invalidate_bm25()
+            return True
         if (
             current_type == "archived"
             or post.get("deleted_at")
@@ -2212,6 +2236,8 @@ class BucketManager:
 
         try:
             post = frontmatter.load(file_path)
+            if post.get("type") == "archived" or post.get("deleted_at") or post.get("tombstone"):
+                return None
             post["last_active"] = now_iso()
             post["activation_count"] = int(post.get("activation_count") or 0) + 1  # type: ignore[call-overload]
 
@@ -2360,6 +2386,8 @@ class BucketManager:
         query_arousal: Optional[float] = None,
         vector_scores: Optional[dict[str, float]] = None,
         timings: Optional[dict] = None,
+        *,
+        for_recall: bool = False,
     ) -> list[dict]:
         """
         Multi-dimensional indexed search for memory buckets.
@@ -2376,6 +2404,8 @@ class BucketManager:
         q_norm = query.strip().lower()
         _t_stage = time.monotonic()
         all_buckets = await self.list_all(include_archive=False)
+        if for_recall:
+            all_buckets = await with_archive(self, all_buckets)
         if timings is not None:
             timings["list_all_ms"] = int((time.monotonic() - _t_stage) * 1000)
 
@@ -2885,9 +2915,9 @@ class BucketManager:
             # the untouched source.  A failed move must not leave an
             # ``type=archived`` file stranded in an active directory.
             if post.get("type") != "archived":
-                post["archive_origin"] = "explicit" if self.manual_retention else "unspecified"
                 post["archived_from"] = post.get("type") or "dynamic"
-                post["archived_at"] = now_iso()
+            post["archive_origin"] = "explicit" if self.manual_retention else "unspecified"
+            post["archived_at"] = now_iso()
             post["type"] = "archived"
             self._commit_bucket_update(
                 file_path,
