@@ -69,12 +69,16 @@ class ArchiveRecall:
                 if os.path.islink(name):
                     continue
                 stamp = (name, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-                row = self._cache.get(stamp) or self.manager._load_bucket(name)
-                if row:
-                    if exclude(row):
-                        row = {"id": row["id"], "_skip": exclude(row)}
-                    cache[stamp] = row
-                    rows.append(row)
+                row = self._cache.get(stamp)
+                if row is None:
+                    row = self.manager._load_bucket(name)
+                    if not row:
+                        continue
+                    reason = exclude(row)
+                    if reason:
+                        row = {"id": row["id"], "_skip": reason}
+                cache[stamp] = row
+                rows.append(row)
             self._cache = cache
             return rows
 
@@ -84,7 +88,7 @@ class ArchiveRecall:
         counts = Counter()
         valid = {}
         for row in rows:
-            reason = row.get("_skip") or exclude(row)
+            reason = row.get("_skip")
             if not reason and (ids[row["id"]] != 1 or row["id"] in active_ids):
                 reason = "duplicate"
             if reason:
@@ -95,11 +99,12 @@ class ArchiveRecall:
 
     def preview(self, active_ids):
         valid, skipped = self.eligible(active_ids)
+        selected = self.selected()
         return {
             "digest": digest("\n".join(sorted(valid))),
             "ids": sorted(digest(row["id"]) for row in valid.values()),
-            "skipped": dict(skipped), "selected": len(valid.keys() & self.selected()),
-            "selection_digest": digest("\n".join(sorted(self.selected()))),
+            "skipped": dict(skipped), "selected": len(valid.keys() & selected),
+            "selection_digest": digest("\n".join(sorted(selected))),
         }
 
     def commit(self, active_ids, expected, action):
@@ -182,7 +187,10 @@ def register(mcp, shared):
             return reply(await asyncio.to_thread(index.preview, {b["id"] for b in active}))
         if request.headers.get("x-archive-selection") != "reviewed-versions-v1":
             return reply({"error": "confirmation required"}, 403)
-        body = await shared._read_json_object(request)
+        try:
+            body = await shared._read_json_object(request)
+        except ValueError:
+            return reply({"error": "invalid confirmation"}, 400)
         async with _filesystem_turn(str(manager.base_dir), "archive-selection"):
             active = await manager.list_all(include_archive=False)
             total = await asyncio.to_thread(index.commit, {b["id"] for b in active},

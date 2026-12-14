@@ -93,6 +93,8 @@ async def test_hidden_and_deleted_are_excluded_before_and_after_activation(bucke
     preview = enable(bucket_mgr)
     assert len(preview["ids"]) == 1
     assert preview["skipped"] == {"forgotten": 1, "deleted": 1}
+    for _ in range(2):
+        assert bucket_mgr.archive_recall.preview(set())["skipped"] == preview["skipped"]
     assert await bucket_mgr.update(bid, dont_surface=True)
     assert await bucket_mgr.archive_recall.rows([]) == []
     assert await bucket_mgr.update(bid, dont_surface=False)
